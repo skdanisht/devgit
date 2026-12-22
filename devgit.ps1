@@ -339,7 +339,10 @@ function Invoke-LocalWork {
     # "Empty" = nothing at the repository root except .git, and no commits yet.
     $entries = [IO.Directory]::EnumerateFileSystemEntries($PWD.ProviderPath).Where({ (Split-Path -Leaf $_) -ne '.git' }, 'First')
     if (-not $entries -and -not $(git rev-parse -q --verify HEAD)) { New-FileOnce (Join-Path $PWD.ProviderPath 'README.md') "# $([IO.Path]::GetFileName($PWD.ProviderPath))`n" }
-    New-FileOnce (Join-Path $PWD.ProviderPath '.gitignore') $GitIgnore
+    # Only during first setup, so that deleting it later sticks.
+    if (-not (Test-Path -LiteralPath .gitignore) -and -not $(git rev-parse -q --verify HEAD)) {
+        New-FileOnce (Join-Path $PWD.ProviderPath '.gitignore') $GitIgnore
+    }
     Add-GitKeep
     if ($WhatIf) {
         Say 'Would commit the changes below (plus files listed above), then push if needed:'
@@ -395,6 +398,8 @@ function Invoke-LocalWork {
                 $gone = if ($f.Status -eq 'D') { $f.Path } else { $f.Old }
                 if (-not $gone) { continue }
                 $parent = Split-Path -Parent $gone
+                # The whole folder may be gone: climb to the first one still there.
+                while ($parent -and -not (Test-Path -LiteralPath (Join-Path $PWD.ProviderPath $parent))) { $parent = Split-Path -Parent $parent }
                 if (-not $parent) { continue }
                 $dir = [IO.DirectoryInfo]::new([IO.Path]::Combine($PWD.ProviderPath, $parent))
                 if ($dir.Exists -and -not $dir.GetFileSystemInfos().Count) {
@@ -403,6 +408,9 @@ function Invoke-LocalWork {
                     if (-not $LASTEXITCODE) { $n.A++ }
                 }
             }
+            # A restored .gitkeep can leave nothing to commit.
+            git diff --cached --quiet
+            if (-not $LASTEXITCODE) { Say '[Git] No new changes to commit.'; return }
             Say "Modified: $($n.M + $n.T)  Added: $($n.A + $n.C)  Deleted: $($n.D)  Renamed: $($n.R)"
 
             if ([string]::IsNullOrWhiteSpace($Message)) {
