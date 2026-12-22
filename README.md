@@ -192,6 +192,8 @@ pwsh -File ~/tools/devgit.ps1
 
 On Windows, use the corresponding path to `devgit.ps1`.
 
+**Small compatibility note:** macOS and Linux users should run devgit inside PowerShell (pwsh), not directly in their default Bash or Zsh shell. The script is PowerShell-based, not a native Bash script.
+
 ## Usage
 
 **Normal workflow**
