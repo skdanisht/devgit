@@ -82,21 +82,17 @@ gh auth login
 
 ## Installation
 
-Download `devgit.ps1` and place it somewhere convenient.
+### Requirements
 
-For example:
+- PowerShell 7.3 or later
+- [Git](https://git-scm.com/downloads)
+- [GitHub CLI](https://cli.github.com/)
 
-```text
-D:\TOOLS\devgit.ps1
-```
+### Windows
 
-You can run it directly:
-
-```powershell
-& "D:\TOOLS\devgit.ps1"
-```
-
-Or add a function to your PowerShell profile:
+1. Install Git and GitHub CLI.
+2. Download `devgit.ps1` and place it somewhere convenient, for example `D:\TOOLS\devgit.ps1`.
+3. Add the following function to your PowerShell profile:
 
 ```powershell
 function devgit {
@@ -104,7 +100,97 @@ function devgit {
 }
 ```
 
-After that, `devgit` is available from your project directories.
+4. Restart PowerShell or reload your profile.
+
+### macOS
+
+1. Install [Homebrew](https://brew.sh/) if you don't already have it.
+2. Install the dependencies:
+
+```bash
+brew install --cask powershell
+brew install git gh
+```
+
+3. Download `devgit.ps1` and place it somewhere convenient, for example `~/tools/devgit.ps1`.
+4. Open PowerShell:
+
+```bash
+pwsh
+```
+
+5. Add the following function to your PowerShell profile:
+
+```powershell
+if (!(Test-Path $PROFILE)) {
+    New-Item -ItemType File -Path $PROFILE -Force
+}
+
+Add-Content $PROFILE '
+function devgit {
+    & "$HOME/tools/devgit.ps1" @args
+}
+'
+```
+
+6. Reload your profile:
+
+```powershell
+. $PROFILE
+```
+
+### Linux
+
+1. Install PowerShell 7.3 or later using the [official installation instructions](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux).
+2. Install Git and GitHub CLI using your distribution's package manager. See the [GitHub CLI installation guide](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
+3. Download `devgit.ps1` and place it somewhere convenient, for example `~/tools/devgit.ps1`.
+4. Open PowerShell:
+
+```bash
+pwsh
+```
+
+5. Add the following function to your PowerShell profile:
+
+```powershell
+if (!(Test-Path $PROFILE)) {
+    New-Item -ItemType File -Path $PROFILE -Force
+}
+
+Add-Content $PROFILE '
+function devgit {
+    & "$HOME/tools/devgit.ps1" @args
+}
+'
+```
+
+6. Reload your profile:
+
+```powershell
+. $PROFILE
+```
+
+### Final step: GitHub authentication
+
+On all platforms, authenticate with GitHub once:
+
+```bash
+gh auth login
+```
+
+After installation, open any project directory **inside PowerShell** and run:
+
+```powershell
+devgit
+```
+
+You can also run the script directly without adding a profile function:
+
+```powershell
+pwsh -File ~/tools/devgit.ps1
+```
+
+On Windows, use the corresponding path to `devgit.ps1`.
 
 ## Usage
 
