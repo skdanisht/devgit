@@ -16,11 +16,16 @@ That's why I made **devgit**.
 
 ## What is devgit?
 
-`devgit` is a small PowerShell script that automates the everyday Git and GitHub workflow.
+`devgit` is a small script that automates the everyday Git and GitHub workflow. It comes in two editions that follow the same workflow:
+
+| File | Runs in | For |
+| --- | --- | --- |
+| `devgit.sh` | Bash or Zsh | Linux, macOS, WSL |
+| `devgit.ps1` | PowerShell 7.3+ | Windows (also works on Linux and macOS) |
 
 Run it from your project directory:
 
-```powershell
+```bash
 devgit
 ```
 
@@ -69,30 +74,43 @@ Always review what you're committing. If a secret has already entered Git histor
 
 ## Requirements
 
-- Windows, Linux or macOS
-- PowerShell 7.3 or later
 - [Git](https://git-scm.com/downloads)
 - [GitHub CLI](https://cli.github.com/)
-
-For GitHub operations, authenticate once:
-
-```powershell
-gh auth login
-```
+- **Shell edition:** Bash 3.2 or later, or Zsh 5 or later
+- **PowerShell edition:** PowerShell 7.3 or later
 
 ## Installation
 
-### Requirements
+### Linux, macOS and WSL (Bash or Zsh)
 
-- PowerShell 7.3 or later
-- [Git](https://git-scm.com/downloads)
-- [GitHub CLI](https://cli.github.com/)
+1. Install Git and GitHub CLI. On macOS with [Homebrew](https://brew.sh/): `brew install git gh`. On Linux, use your package manager ([GitHub CLI guide](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)).
+2. From the folder that holds `devgit.sh`, install it as a command:
 
-### Windows
+```bash
+mkdir -p ~/.local/bin
+cp devgit.sh ~/.local/bin/devgit
+chmod +x ~/.local/bin/devgit
+```
+
+3. If `~/.local/bin` is not already on your `PATH`, add it to your shell's startup file:
+
+```bash
+# Zsh (the macOS default)
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+
+# Bash (use ~/.bash_profile on macOS)
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
+
+4. Open a new terminal.
+
+Installed this way, the script runs with Bash, whichever shell you type the command in. To run it with Zsh instead, use `zsh ~/.local/bin/devgit`. Don't `source` it.
+
+### Windows (PowerShell)
 
 1. Install Git and GitHub CLI.
 2. Download `devgit.ps1` and place it somewhere convenient, for example `D:\TOOLS\devgit.ps1`.
-3. Add the following function to your PowerShell profile:
+3. Add this function to your PowerShell profile:
 
 ```powershell
 function devgit {
@@ -102,125 +120,27 @@ function devgit {
 
 4. Restart PowerShell or reload your profile.
 
-### macOS
-
-1. Install [Homebrew](https://brew.sh/) if you don't already have it.
-2. Install the dependencies:
-
-```bash
-brew install --cask powershell
-brew install git gh
-```
-
-3. Download `devgit.ps1` and place it somewhere convenient, for example `~/tools/devgit.ps1`.
-4. Open PowerShell:
-
-```bash
-pwsh
-```
-
-5. Add the following function to your PowerShell profile:
-
-```powershell
-if (!(Test-Path $PROFILE)) {
-    New-Item -ItemType File -Path $PROFILE -Force
-}
-
-Add-Content $PROFILE '
-function devgit {
-    & "$HOME/tools/devgit.ps1" @args
-}
-'
-```
-
-6. Reload your profile:
-
-```powershell
-. $PROFILE
-```
-
-### Linux
-
-1. Install PowerShell 7.3 or later using the [official installation instructions](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux).
-2. Install Git and GitHub CLI using your distribution's package manager. See the [GitHub CLI installation guide](https://github.com/cli/cli/blob/trunk/docs/install_linux.md).
-3. Download `devgit.ps1` and place it somewhere convenient, for example `~/tools/devgit.ps1`.
-4. Open PowerShell:
-
-```bash
-pwsh
-```
-
-5. Add the following function to your PowerShell profile:
-
-```powershell
-if (!(Test-Path $PROFILE)) {
-    New-Item -ItemType File -Path $PROFILE -Force
-}
-
-Add-Content $PROFILE '
-function devgit {
-    & "$HOME/tools/devgit.ps1" @args
-}
-'
-```
-
-6. Reload your profile:
-
-```powershell
-. $PROFILE
-```
-
 ### Final step: GitHub authentication
 
-On all platforms, authenticate with GitHub once:
+On every platform, authenticate once:
 
 ```bash
 gh auth login
 ```
 
-After installation, open any project directory **inside PowerShell** and run:
-
-```powershell
-devgit
-```
-
-You can also run the script directly without adding a profile function:
-
-```powershell
-pwsh -File ~/tools/devgit.ps1
-```
-
-On Windows, use the corresponding path to `devgit.ps1`.
-
-**Small compatibility note:** macOS and Linux users should run devgit inside PowerShell (pwsh), not directly in their default Bash or Zsh shell. The script is PowerShell-based, not a native Bash script.
+Then open any project directory and run `devgit`.
 
 ## Usage
 
-**Normal workflow**
+| Action | Bash / Zsh | PowerShell |
+| --- | --- | --- |
+| Normal workflow | `devgit` | `devgit` |
+| Provide a commit message | `devgit -m "Implemented Roe solver"` | `devgit -m "Implemented Roe solver"` |
+| Preview without making changes | `devgit --what-if` (or `-n`) | `devgit -WhatIf` |
+| Bypass the secret checks | `devgit --allow-secrets` | `devgit -AllowSecrets` |
+| Show help | `devgit --help` | `Get-Help D:\TOOLS\devgit.ps1` |
 
-```powershell
-devgit
-```
-
-**Provide a commit message**
-
-```powershell
-devgit -m "Implemented Roe solver"
-```
-
-**Preview the workflow without making changes**
-
-```powershell
-devgit -WhatIf
-```
-
-**Bypass the built-in secret checks**
-
-```powershell
-devgit -AllowSecrets
-```
-
-Use this last option carefully. It disables the secret-content and secret-filename checks, not the other checks.
+Bypass the secret checks carefully. That option disables the secret-content and secret-filename checks, not the other checks.
 
 ## What devgit deliberately doesn't do
 
@@ -234,9 +154,9 @@ Git remains in control. `devgit` simply handles the repetitive parts and stops w
 
 ## Why keep it small?
 
-I wanted this to remain a single script.
+I wanted each edition to remain a single script.
 
-No background services. No file watchers. No unnecessary dependencies beyond Git, GitHub CLI and PowerShell. No complicated setup.
+No background services. No file watchers. No unnecessary dependencies beyond Git, GitHub CLI and your shell (plus the standard Unix tools for `devgit.sh`). No complicated setup.
 
 Just a tool that does its job when you ask it to.
 
