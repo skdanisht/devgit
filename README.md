@@ -42,9 +42,14 @@ The goal isn't to replace Git. It's to make the routine around Git less repetiti
 - **Keeps empty folders:** Adds `.gitkeep` files where necessary so Git can track otherwise-empty directories.
 - **Stages your changes:** Stages additions, modifications and deletions.
 - **Checks before committing:** Looks for common secret files, recognisable API keys and private keys, nested Git repositories, and files larger than 100 MB.
-- **Handles commits:** Uses `Initial commit` for the first commit. Later, you can provide a message or press Enter for an automatic timestamped one.
+- **Handles commits:** Uses `Initial commit` for the first commit. Later, you can provide a message or press Enter for an automatic one that names the changed files.
+- **Shows what's going in:** Lists up to 10 changed files before asking for the message.
 - **Connects GitHub:** Helps create a repository when no remote exists. Private is the default visibility.
 - **Pushes carefully:** Pushes the current branch rather than relying on Git's potentially broader default push behaviour.
+- **Offers to catch up:** If the remote has new commits, it asks before rebasing yours on top, then continues. A conflict is undone.
+- **Links to a pull request:** Prints the link GitHub sends when you push a new branch.
+- **Reminds you where you were:** Shows the last three commits when there's nothing to push.
+- **Hints at undo:** After pushing a new commit, shows how to revert it.
 
 ## Safety comes first
 
@@ -53,7 +58,7 @@ Automation is useful only when it doesn't create problems of its own.
 A few decisions are deliberate:
 
 - No force pushes.
-- No automatic pulls or merges.
+- No pulls without asking first, and no automatic conflict resolution.
 - No silently replacing an existing remote.
 - No guessing when a branch tracks a differently named remote branch.
 - No empty commits.
@@ -146,11 +151,19 @@ Bypass the secret checks carefully. That option disables the secret-content and 
 
 `devgit` is not intended to manage every aspect of Git.
 
-It doesn't automatically resolve merge conflicts, pull remote changes, rewrite history, force-push, or make decisions about how your project should be structured.
+It doesn't resolve merge conflicts, pull without asking, rewrite pushed history, force-push, manage branches, open pull requests for you, or make decisions about how your project should be structured.
 
 It also doesn't replace proper code review or a dedicated secret-scanning tool.
 
 Git remains in control. `devgit` simply handles the repetitive parts and stops when it cannot make a safe decision.
+
+## Branches and undo
+
+There are no extra commands for these. Start a branch once with `git switch -c my-idea`, then run `devgit` as usual.
+
+To undo a pushed commit, run `git revert HEAD`, then `devgit`. This adds a new commit and leaves history intact, so it does **not** remove a leaked secret.
+
+The pull prompt rebases only your local commits. It isn't offered when you push to a different branch than you pull from, and devgit stops if it sees that the remote history was rewritten.
 
 ## Why keep it small?
 

@@ -303,6 +303,41 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 keep_local() { say '[OK] Kept local only.' "$GREEN"; exit 0; }
 
+# File names can hold control characters; never send those to the terminal.
+clean() { printf '%s' "${1//[[:cntrl:]]/?}"; }
+
+# Up to 10 of the files about to be committed.
+show_files() {
+    local i=0 name n=${#F_PATH[@]}
+    while [ "$i" -lt "$n" ] && [ "$i" -lt 10 ]; do
+        name=${F_PATH[$i]}
+        [ -n "${F_OLD[$i]}" ] && name="${F_OLD[$i]} -> $name"
+        say "  ${F_STATUS[$i]} $(clean "$name")"
+        i=$((i + 1))
+    done
+    [ "$n" -le 10 ] || say "  +$((n - 10)) more"
+}
+
+# "Update a.py, b.py (+3 more)". Placeholder files are named only if nothing else changed.
+auto_message() {
+    local f one two text
+    local real
+    real=()
+    for f in "${F_PATH[@]}"; do
+        [ "${f##*/}" = .gitkeep ] || real+=("$f")
+    done
+    [ "${#real[@]}" -gt 0 ] || real=("${F_PATH[@]}")
+    one=${real[0]##*/}
+    text="Update $one"
+    if [ "${#real[@]}" -gt 1 ]; then
+        two=${real[1]##*/}
+        if [ "$one" = "$two" ]; then text="Update ${real[0]}" two=${real[1]}; fi
+        text="$text, $two"
+    fi
+    [ "${#real[@]}" -le 2 ] || text="$text (+$((${#real[@]} - 2)) more)"
+    clean "$text"
+}
+
 # First-time GitHub connection. This is the only path that calls the GitHub API.
 # Ends the script if you choose to stay local.
 connect_github() {
@@ -397,11 +432,23 @@ confirm_remote() {
     return 0
 }
 
+# Returns 0 when pushed. Returns 1 only when CAN_PULL=1 and the remote has
+# commits you do not have.
 invoke_push() {
-    local out hint
+    local out hint re_pr
+    re_pr='remote:[[:space:]]+(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/new/[^[:space:][:cntrl:]]+)'
     say '[Git] Pushing...' "$CYAN"
-    if out=$(git push "$@" 2>&1); then say '[OK] Pushed.' "$GREEN"; return 0; fi
+    if out=$(git push "$@" 2>&1); then
+        say '[OK] Pushed.' "$GREEN"
+        # GitHub sends this link when a push creates a branch.
+        if [[ $out =~ $re_pr ]]; then say "[PR] ${BASH_REMATCH[1]}" "$CYAN"; fi
+        if [ "$COMMITTED" = 1 ] && [ "$INITIAL" = 0 ]; then say 'To undo the last commit: git revert HEAD, then devgit' "$DIM"; fi
+        return 0
+    fi
     say "$out" "$DIM"
+    if [ "$CAN_PULL" = 1 ]; then
+        case $out in *non-fast-forward*|*'fetch first'*) return 1 ;; esac
+    fi
     case $out in
         *GH001*|*'exceeds GitHub'*) hint='A committed file is too large for GitHub. Remove it from the unpushed commits.' ;;
         *GH007*) hint='GitHub blocked your private email. Use your noreply address in git config user.email.' ;;
@@ -413,6 +460,28 @@ invoke_push() {
         *) hint='See the Git message above.' ;;
     esac
     stop "Push failed. Your commits are safe locally. $hint"
+}
+
+# Asks, then rebases your commits onto the remote branch. A conflict is undone.
+# Returns 1 if you decline.
+pull_rebase() {   # $1 = remote, $2 = branch ref
+    local old out
+    confirm 'The remote has new commits. Pull and continue?' || return 1
+    old=$(git rev-parse -q --verify '@{upstream}' 2>/dev/null)
+    out=$(git fetch --no-tags "$1" "$2" 2>&1) || stop "Fetch failed. Your commits are safe.
+$out"
+    # A rebase after a force-push could bring back commits someone removed.
+    if [ -n "$old" ] && ! git merge-base --is-ancestor "$old" FETCH_HEAD; then
+        stop 'The remote history was rewritten. Your commits are safe. Sort this one out by hand.'
+    fi
+    if ! out=$(git -c rebase.autoStash=false -c rebase.updateRefs=false rebase --rebase-merges FETCH_HEAD 2>&1); then
+        say "$out" "$DIM"
+        if [ -e "$GIT_DIR_ABS/rebase-merge" ] || [ -e "$GIT_DIR_ABS/rebase-apply" ]; then
+            git rebase --abort || stop 'Could not undo the rebase. Run: git rebase --abort'
+        fi
+        stop 'Could not rebase. Your commits are as they were. Run: git pull --rebase, fix what it reports, then devgit.'
+    fi
+    say '[OK] Pulled.' "$GREEN"
 }
 
 # One devgit per repository. mkdir is atomic on Linux and macOS.
@@ -491,7 +560,8 @@ has_commits() { git rev-parse -q --verify HEAD >/dev/null 2>&1; }
 
 # Phase 2: project files, checks, staging and commit. No network.
 local_work() {
-    local line initial=0 dirty=0 ab name_ok email_ok
+    local line dirty=0 ab name_ok email_ok
+    INITIAL=0
 
     # Project files are never overwritten.
     if is_empty_root && ! has_commits; then
@@ -514,7 +584,7 @@ local_work() {
     BRANCH='' UPSTREAM='' AHEAD='' BEHIND=0
     while IFS= read -r line; do
         case $line in
-            '# branch.oid (initial)') initial=1 ;;
+            '# branch.oid (initial)') INITIAL=1 ;;
             '# branch.head '*) BRANCH=${line#'# branch.head '} ;;
             '# branch.upstream '*) UPSTREAM=${line#'# branch.upstream '} ;;
             '# branch.ab '*)
@@ -545,10 +615,10 @@ local_work() {
 
         git -c core.safecrlf=false -c advice.addEmbeddedRepo=false add -A ||
             stop 'git add failed (see above). Close programs locking a file and check file permissions.'
-        stage_and_commit "$initial"
+        stage_and_commit "$INITIAL"
     fi
     if [ "$COMMITTED" = 0 ]; then
-        if [ "$initial" = 1 ]; then say 'Nothing to commit yet. Add some files and run devgit again.' "$YELLOW"; exit 0; fi
+        if [ "$INITIAL" = 1 ]; then say 'Nothing to commit yet. Add some files and run devgit again.' "$YELLOW"; exit 0; fi
         say '[Git] No new changes to commit.'
     fi
 }
@@ -598,13 +668,14 @@ stage_and_commit() {
     # A restored .gitkeep can leave nothing to commit.
     git diff --cached --quiet && return 0
     say "Modified: $m  Added: $a  Deleted: $d  Renamed: $r"
+    show_files
 
     if [ -z "${MESSAGE//[[:space:]]/}" ]; then
         if [ "$initial" = 1 ]; then MESSAGE='Initial commit'
         elif ask 'Commit message (press Enter for automatic message)'; then MESSAGE=$ANSWER
         fi
     fi
-    [ -n "${MESSAGE//[[:space:]]/}" ] || MESSAGE="Update — $(date '+%Y-%m-%d %H:%M:%S')"
+    [ -n "${MESSAGE//[[:space:]]/}" ] || MESSAGE=$(auto_message)
 
     git commit -q -m "$MESSAGE" || stop 'Commit failed (see above). Changes stay staged.'
     COMMITTED=1
@@ -621,25 +692,40 @@ is_empty_dir() {
 
 # Phase 3: decide where and whether to push. A commit is never undone.
 sync_remote() {
-    local info target up_remote up_ref dest tab=$'\t'
+    local info failed=0 target up_remote up_ref dest line diverged=0 tab=$'\t'
+    CAN_PULL=0
 
-    # Counts are as of your last fetch; Git still rejects a stale push.
-    if [ -n "$UPSTREAM" ] && [ "$BEHIND" -gt 0 ]; then
-        if [ "$COMMITTED" = 1 ] || [ "${AHEAD:-0}" -gt 0 ]; then
-            stop "Branch has diverged from $UPSTREAM. Commits are safe. Run: git pull --rebase, then devgit."
-        fi
-        say "[WARN] Behind $UPSTREAM by $BEHIND commit(s). Run: git pull --ff-only" "$YELLOW"
-        exit 0
-    fi
     if [ -n "$UPSTREAM" ]; then
-        if [ "$COMMITTED" = 0 ] && [ "$AHEAD" = 0 ]; then say '[OK] Nothing to push.' "$GREEN"; return 0; fi
-
-        # Never guess where a push goes.
-        info=$(git for-each-ref '--format=%(push:remotename)%09%(upstream:remotename)%09%(upstream:remoteref)' "refs/heads/$BRANCH") || info=''
+        info=$(git for-each-ref '--format=%(push:remotename)%09%(upstream:remotename)%09%(upstream:remoteref)' "refs/heads/$BRANCH") || info='' failed=1
         target=${info%%"$tab"*}
         info=${info#*"$tab"}
         up_remote=${info%%"$tab"*}
         up_ref=${info#*"$tab"}
+        dest=refs/heads/$BRANCH
+        # Pulling is offered only when you pull from and push to the same branch.
+        if [ "$failed" = 0 ] && [ -n "$target" ] && [ "$target" != . ] && [ "$target" = "$up_remote" ] && [ "$up_ref" = "$dest" ]; then
+            CAN_PULL=1
+        fi
+
+        # Counts are as of your last fetch; Git still rejects a stale push.
+        if [ "$BEHIND" -gt 0 ]; then
+            if [ "$COMMITTED" = 1 ] || [ "${AHEAD:-0}" -gt 0 ]; then diverged=1; fi
+            if ! { [ "$CAN_PULL" = 1 ] && pull_rebase "$up_remote" "$up_ref"; }; then
+                [ "$diverged" = 0 ] || stop "Branch has diverged from $UPSTREAM. Commits are safe. Run: git pull --rebase, then devgit."
+                say "[WARN] Behind $UPSTREAM by $BEHIND commit(s). Run: git pull --ff-only" "$YELLOW"
+                exit 0
+            fi
+            AHEAD=$(git rev-list --count FETCH_HEAD..HEAD)
+            if [ "$AHEAD" = 0 ]; then say '[OK] Nothing to push.' "$GREEN"; return 0; fi
+        elif [ "$COMMITTED" = 0 ] && [ "$AHEAD" = 0 ]; then
+            say '[OK] Nothing to push.' "$GREEN"
+            say 'Recent:'
+            git --no-pager log -3 --no-show-signature '--format=  %h  %s  (%cr)' |
+                while IFS= read -r line; do say "$(clean "$line")"; done
+            return 0
+        fi
+
+        # Never guess where a push goes.
         [ -n "$target" ] || stop 'Cannot determine the push destination. Commits are safe. Check: git remote -v'
         confirm_remote "$target"
 
@@ -648,10 +734,14 @@ sync_remote() {
             say '[OK] Commits kept locally. Not pushed.' "$YELLOW"; return 0
         fi
         # Push only this branch, whatever push.default or remote.*.push say.
-        dest=refs/heads/$BRANCH
         if [ "$target" = "$up_remote" ] && [ "$up_ref" != "$dest" ]; then
             stop "$BRANCH tracks $UPSTREAM, which has a different name. Commits are safe. Push manually, or run: git push -u $target $BRANCH"
         fi
+        invoke_push --no-follow-tags "$target" "refs/heads/$BRANCH:$dest" && return 0
+        pull_rebase "$up_remote" "$up_ref" ||
+            stop 'Not pushed. Your commits are safe locally. Run: git pull --rebase, then devgit.'
+        if [ "$(git rev-list --count FETCH_HEAD..HEAD)" = 0 ]; then say '[OK] Nothing to push.' "$GREEN"; return 0; fi
+        CAN_PULL=0
         invoke_push --no-follow-tags "$target" "refs/heads/$BRANCH:$dest"
     else
         git remote > "$TMP/remotes"

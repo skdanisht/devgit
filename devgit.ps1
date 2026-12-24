@@ -202,6 +202,28 @@ function Test-Staged($Files) {
     }
 }
 
+# File names can hold control characters; never send those to the terminal.
+function Format-Name([string]$Name) { $Name -replace '\p{Cc}', '?' }
+
+# Up to 10 of the files about to be committed.
+function Show-Files($Files) {
+    foreach ($f in $Files | Select-Object -First 10) {
+        $name = if ($f.Old) { "$($f.Old) -> $($f.Path)" } else { $f.Path }
+        Say "  $($f.Status) $(Format-Name $name)"
+    }
+    if ($Files.Count -gt 10) { Say "  +$($Files.Count - 10) more" }
+}
+
+# "Update a.py, b.py (+3 more)". Placeholder files are named only if nothing else changed.
+function Get-AutoMessage($Files) {
+    $real = @($Files | Where-Object { (Split-Path -Leaf $_.Path) -ne '.gitkeep' })
+    if (-not $real) { $real = @($Files) }
+    $names = @($real | Select-Object -First 2 | ForEach-Object { Split-Path -Leaf $_.Path })
+    if ($names.Count -eq 2 -and $names[0] -ceq $names[1]) { $names = @($real[0].Path, $real[1].Path) }
+    $more = if ($real.Count -gt 2) { " (+$($real.Count - 2) more)" }
+    Format-Name "Update $($names -join ', ')$more"
+}
+
 # First-time GitHub connection. This is the only path that calls the GitHub API.
 function Connect-GitHub {
     Say '[GitHub] No remote repository detected.' Cyan
@@ -268,11 +290,20 @@ function Confirm-Remote([string]$Remote) {
     }
 }
 
-function Invoke-Push([string[]]$PushArgs) {
+# Returns $true when pushed. Returns $false only when -CanPull is set and the
+# remote has commits you do not have.
+function Invoke-Push([string[]]$PushArgs, [switch]$CanPull) {
     Say '[Git] Pushing...' Cyan
     $out = (git push @PushArgs 2>&1 | ForEach-Object { "$_" -replace '^System\.Management\.Automation\.RemoteException$' }) -join "`n"
-    if (-not $LASTEXITCODE) { Say '[OK] Pushed.' Green; return }
+    if (-not $LASTEXITCODE) {
+        Say '[OK] Pushed.' Green
+        # GitHub sends this link when a push creates a branch.
+        if ($out -match 'remote:\s+(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/new/[^\s\p{Cc}]+)') { Say "[PR] $($Matches[1])" Cyan }
+        if ($committed -and -not $initial) { Say 'To undo the last commit: git revert HEAD, then devgit' DarkGray }
+        return $true
+    }
     Say $out DarkGray
+    if ($CanPull -and $out -match 'non-fast-forward|fetch first') { return $false }
     $hint = switch -Regex ($out) {
         'GH001|exceeds GitHub' { 'A committed file is too large for GitHub. Remove it from the unpushed commits.'; break }
         'GH007' { 'GitHub blocked your private email. Use your noreply address in git config user.email.'; break }
@@ -282,6 +313,31 @@ function Invoke-Push([string[]]$PushArgs) {
         default { 'See the Git message above.' }
     }
     Stop-DevGit "Push failed. Your commits are safe locally. $hint"
+}
+
+# Asks, then rebases your commits onto the remote branch. A conflict is undone.
+# Returns $false if you decline.
+function Invoke-Pull([string]$Remote, [string]$Ref) {
+    if ((Read-Host 'The remote has new commits. Pull and continue? [y/N]') -ne 'y') { return $false }
+    $old = git rev-parse -q --verify '@{upstream}' 2>$null
+    $out = (git fetch --no-tags $Remote $Ref 2>&1) -join "`n"
+    if ($LASTEXITCODE) { Stop-DevGit "Fetch failed. Your commits are safe.`n$out" }
+    # A rebase after a force-push could bring back commits someone removed.
+    if ($old) {
+        git merge-base --is-ancestor $old FETCH_HEAD
+        if ($LASTEXITCODE) { Stop-DevGit 'The remote history was rewritten. Your commits are safe. Sort this one out by hand.' }
+    }
+    $out = (git -c rebase.autoStash=false -c rebase.updateRefs=false rebase --rebase-merges FETCH_HEAD 2>&1) -join "`n"
+    if ($LASTEXITCODE) {
+        Say $out DarkGray
+        if ((Test-Path -LiteralPath (Join-Path $gitDir 'rebase-merge')) -or (Test-Path -LiteralPath (Join-Path $gitDir 'rebase-apply'))) {
+            git rebase --abort
+            if ($LASTEXITCODE) { Stop-DevGit 'Could not undo the rebase. Run: git rebase --abort' }
+        }
+        Stop-DevGit 'Could not rebase. Your commits are as they were. Run: git pull --rebase, fix what it reports, then devgit.'
+    }
+    Say '[OK] Pulled.' Green
+    return $true
 }
 
 # ---------- The three phases ----------
@@ -355,9 +411,9 @@ function Invoke-LocalWork {
     if ($LASTEXITCODE) { Stop-DevGit 'git status failed.' }
 
     $script:branch = ''; $script:upstream = ''; $script:ahead = $null; $script:behind = 0
-    $initial = $false; $dirty = $false
+    $script:initial = $false; $dirty = $false
     foreach ($line in $status) {
-        if ($line -eq '# branch.oid (initial)') { $initial = $true }
+        if ($line -eq '# branch.oid (initial)') { $script:initial = $true }
         elseif ($line -match '^# branch\.head (.+)$') { $script:branch = $Matches[1] }
         elseif ($line -match '^# branch\.upstream (.+)$') { $script:upstream = $Matches[1] }
         elseif ($line -match '^# branch\.ab \+(\d+) -(\d+)') { $script:ahead = [int]$Matches[1]; $script:behind = [int]$Matches[2] }
@@ -412,15 +468,13 @@ function Invoke-LocalWork {
             git diff --cached --quiet
             if (-not $LASTEXITCODE) { Say '[Git] No new changes to commit.'; return }
             Say "Modified: $($n.M + $n.T)  Added: $($n.A + $n.C)  Deleted: $($n.D)  Renamed: $($n.R)"
+            Show-Files $files
 
             if ([string]::IsNullOrWhiteSpace($Message)) {
                 $Message = if ($initial) { 'Initial commit' }
                 else { Read-Host 'Commit message (press Enter for automatic message)' }
             }
-            if ([string]::IsNullOrWhiteSpace($Message)) {
-                $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-                $Message = "Update — $stamp"
-            }
+            if ([string]::IsNullOrWhiteSpace($Message)) { $Message = Get-AutoMessage $files }
 
             git commit -q -m $Message
             if ($LASTEXITCODE) { Stop-DevGit 'Commit failed (see above). Changes stay staged.' }
@@ -437,19 +491,32 @@ function Invoke-LocalWork {
 # Phase 3: decide where and whether to push. A commit is never undone.
 function Invoke-Sync {
     # ---------- 6. Push only when needed ----------
-    # Counts are as of your last fetch; Git still rejects a stale push.
-    if ($upstream -and $behind) {
-        if ($committed -or $ahead) { Stop-DevGit "Branch has diverged from $upstream. Commits are safe. Run: git pull --rebase, then devgit." }
-        Say "[WARN] Behind $upstream by $behind commit(s). Run: git pull --ff-only" Yellow
-        exit 0
-    }
     if ($upstream) {
-        if (-not $committed -and $null -ne $ahead -and $ahead -eq 0) { Say '[OK] Nothing to push.' Green; return }
-
-        # Never guess where a push goes.
         $info = git for-each-ref '--format=%(push:remotename)%09%(upstream:remotename)%09%(upstream:remoteref)' "refs/heads/$branch"
         $failed = $LASTEXITCODE
         $target, $upRemote, $upRef = "$info" -split "`t"
+        $dest = "refs/heads/$branch"
+        # Pulling is offered only when you pull from and push to the same branch.
+        $canPull = -not $failed -and $target -and $target -ne '.' -and $target -ceq $upRemote -and $upRef -ceq $dest
+
+        # Counts are as of your last fetch; Git still rejects a stale push.
+        if ($behind) {
+            $diverged = $committed -or $ahead
+            if (-not ($canPull -and (Invoke-Pull $upRemote $upRef))) {
+                if ($diverged) { Stop-DevGit "Branch has diverged from $upstream. Commits are safe. Run: git pull --rebase, then devgit." }
+                Say "[WARN] Behind $upstream by $behind commit(s). Run: git pull --ff-only" Yellow
+                exit 0
+            }
+            $script:ahead = [int](git rev-list --count 'FETCH_HEAD..HEAD')
+            if (-not $ahead) { Say '[OK] Nothing to push.' Green; return }
+        } elseif (-not $committed -and $null -ne $ahead -and $ahead -eq 0) {
+            Say '[OK] Nothing to push.' Green
+            Say 'Recent:'
+            git --no-pager log -3 --no-show-signature '--format=  %h  %s  (%cr)' | ForEach-Object { Say (Format-Name $_) }
+            return
+        }
+
+        # Never guess where a push goes.
         if ($failed -or -not $target) { Stop-DevGit 'Cannot determine the push destination. Commits are safe. Check: git remote -v' }
         Confirm-Remote $target
 
@@ -459,11 +526,16 @@ function Invoke-Sync {
             Say '[OK] Commits kept locally. Not pushed.' Yellow; return
         }
         # Push only this branch, whatever push.default or remote.*.push say.
-        $dest = "refs/heads/$branch"
         if ($target -eq $upRemote -and $upRef -cne $dest) {
             Stop-DevGit "$branch tracks $upstream, which has a different name. Commits are safe. Push manually, or run: git push -u $target $branch"
         }
-        Invoke-Push '--no-follow-tags', $target, "refs/heads/${branch}:$dest"
+        $pushArgs = '--no-follow-tags', $target, "refs/heads/${branch}:$dest"
+        if (Invoke-Push $pushArgs -CanPull:$canPull) { return }
+        if (-not (Invoke-Pull $upRemote $upRef)) {
+            Stop-DevGit 'Not pushed. Your commits are safe locally. Run: git pull --rebase, then devgit.'
+        }
+        if (-not [int](git rev-list --count 'FETCH_HEAD..HEAD')) { Say '[OK] Nothing to push.' Green; return }
+        $null = Invoke-Push $pushArgs
     } else {
         $remotes = @(git remote)
         if ($remotes -notcontains 'origin') {
@@ -471,7 +543,7 @@ function Invoke-Sync {
             if (-not (Connect-GitHub)) { Say '[OK] Kept local only.' Green; exit 0 }
         }
         Confirm-Remote 'origin'
-        Invoke-Push '--no-follow-tags', '-u', 'origin', "refs/heads/${branch}:refs/heads/$branch"
+        $null = Invoke-Push '--no-follow-tags', '-u', 'origin', "refs/heads/${branch}:refs/heads/$branch"
     }
 }
 
